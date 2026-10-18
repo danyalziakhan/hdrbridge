@@ -14,6 +14,8 @@ TEX TexMeterHud NORMAL W H R16G16B16A16_FLOAT METER -
 TEX TexTilesHud NORMAL 32 16 R32G32B32A32_FLOAT 1 -
 # The game's HUD texture from HUD Mask, or a blank stand-in without it.
 TEX TexHud HUD 1 1 R8G8B8A8_UNORM 1 -
+# Light past Glow Threshold, mipped for the blur Glow reads back.
+TEX TexGlow NORMAL W H R16G16B16A16_FLOAT METER -
 SAMSTATE 0 LINEAR LINEAR LINEAR CLAMP CLAMP
 SAMSTATE 1 POINT POINT POINT WRAP WRAP
 SAMSTATE 2 POINT POINT POINT CLAMP CLAMP
@@ -29,6 +31,7 @@ SAM sTexStatsLast TexStatsLast 2
 SAM sTexMeterHud TexMeterHud 0
 SAM sTexTilesHud TexTilesHud 2
 SAM sTexHud TexHud 0
+SAM sTexGlow TexGlow 0
 UNI float DisplayWhite - 450.000000 0 1
 UNI float Exposure - 0.600000 1 1
 UNI bool MatchPaperWhite - 0 43 1
@@ -46,6 +49,10 @@ UNI float ShadowSpan - 5.000000 11 1
 UNI float ShadowLift - 0.000000 12 1
 UNI float HighlightCompression - 0.500000 41 1
 UNI float AutoExposureRange - 3.000000 42 1
+UNI float Glow - 0.100000 53 1
+UNI float GlowThreshold - 8.000000 54 1
+UNI float GlowRadius - 2.000000 55 1
+UNI float SaturationHighlights - 1.000000 56 1
 UNI bool EnableHdrDeband - 0 13 1
 UNI float HdrDebandThreshold - 5.000000 14 1
 UNI float HdrDebandRadius - 32.000000 15 1
@@ -93,6 +100,7 @@ PASS Tiles PostProcessVS PS_Tiles TexTiles
 PASS TilesHud PostProcessVS PS_TilesHud TexTilesHud
 PASS Stats PostProcessVS PS_Stats TexStats
 PASS SaveStats PostProcessVS PS_SaveStats TexStatsLast
+PASS Glow PostProcessVS PS_Glow TexGlow
 PASS ToneMap PostProcessVS PS_ToneMap TexProxy -
 
 # Work only the HDR frame debander needs: its pass, and the source's mips.
@@ -104,6 +112,9 @@ SKIPIF Meter !HudActive
 SKIPIF MeterHud HudActive
 SKIPIF TilesHud HudActive
 MIPSIF TexMeterHud HudActive
+# Glow at 0 skips its pass and its mips.
+SKIPIF Glow Glow
+MIPSIF TexGlow Glow
 STAGE after
 PASS Output PostProcessVS PS_Output -
 
@@ -149,6 +160,10 @@ UI Saturation slider 0.5 2.0 0.01
 LABEL Saturation Saturation
 CATEGORY Saturation Tone Mapping
 TIP Saturation Color gain after tone mapping. 1.0 keeps the HDR frame's own color; the\ndefault 1.10 matches the extra color a game's SDR grade usually adds.
+UI SaturationHighlights slider 0.0 1.0 0.01
+LABEL SaturationHighlights Highlight Saturation
+CATEGORY SaturationHighlights Tone Mapping
+TIP SaturationHighlights How much of Saturation reaches the highlights. 1 applies it everywhere; 0 leaves\nsunlit and bright color as the HDR frame has it, and only shadows and midtones get the gain.
 UI ShadowContrast slider 0.0 2.0 0.05
 LABEL ShadowContrast Shadow Contrast
 CATEGORY ShadowContrast Tone Mapping
@@ -292,6 +307,18 @@ UI AutoExposureRange slider 0.5 6.0 0.1
 LABEL AutoExposureRange Auto Exposure Range
 CATEGORY AutoExposureRange Tone Mapping
 TIP AutoExposureRange How far auto exposure and highlight adaptation may move the exposure, either\nway. Widen it for games whose scenes swing between very dark and very bright.
+UI Glow slider 0.0 1.0 0.01
+LABEL Glow Glow
+CATEGORY Glow Tone Mapping
+TIP Glow Gives fire and lamps the glow they would have in SDR, from the light too bright\nfor the display. Higher glows more but softens texture near the light. 0 is off.
+UI GlowThreshold slider 2.0 16.0 0.5
+LABEL GlowThreshold Glow Threshold
+CATEGORY GlowThreshold Tone Mapping
+TIP GlowThreshold How bright light must be to glow, in multiples of display white. Lower\nlets dimmer lights glow too; below about 6 the sun blooms in daylight.
+UI GlowRadius slider 0.0 4.0 0.25
+LABEL GlowRadius Glow Radius
+CATEGORY GlowRadius Tone Mapping
+TIP GlowRadius How far the glow spreads. Each step doubles it.
 UI StaticGrain check 0 1 0.01
 LABEL StaticGrain Static Grain
 CATEGORY StaticGrain Output
@@ -323,6 +350,9 @@ ADVANCED ShadowSpan
 ADVANCED ShadowLift
 ADVANCED HighlightCompression
 ADVANCED AutoExposureRange
+ADVANCED GlowThreshold
+ADVANCED GlowRadius
+ADVANCED SaturationHighlights
 NOPRESET MatchPaperWhite
 GROUP EnableDebandEffect Edited Areas
 GROUP DebandEffectThreshold Edited Areas

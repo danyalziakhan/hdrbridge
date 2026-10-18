@@ -49,6 +49,7 @@ Texture2D sTexStatsLast_t : register(t8);
 Texture2D sTexMeterHud_t : register(t9);
 Texture2D sTexTilesHud_t : register(t10);
 Texture2D sTexHud_t : register(t11);
+Texture2D sTexGlow_t : register(t12);
 
 SamplerState _smp0 : register(s0);  // linear, clamp
 SamplerState _smp1 : register(s1);  // point, wrap
@@ -65,6 +66,7 @@ SamplerState _smp2 : register(s2);  // point, clamp
 #define sTexMeterHud_s _smp0
 #define sTexTilesHud_s _smp2
 #define sTexHud_s _smp0
+#define sTexGlow_s _smp0
 
 #define tex2D(s, uv)      s##_t.Sample(s##_s, (uv))
 #define tex2Dlod(s, c)    s##_t.SampleLevel(s##_s, (c).xy, (c).w)
@@ -126,6 +128,10 @@ cbuffer Settings : register(b0)
     float HudBrightness : packoffset(c12.z);
     int HudAvailable : packoffset(c12.w);
     int HudActive : packoffset(c13.x);
+    float Glow : packoffset(c13.y);
+    float GlowThreshold : packoffset(c13.z);
+    float GlowRadius : packoffset(c13.w);
+    float SaturationHighlights : packoffset(c14.x);
 };
 
 // Windows cuts the picture to 8 bits on its way to an SDR display whatever the
@@ -263,7 +269,8 @@ static const float SourceLimit = 10000.0;
 // allows, not light: Odyssey draws its hit indicators and lock-on reticle at
 // half float maximum. It is drawn like any other highlight, but left out of
 // the metering, where a thin ring of it would refit the roll-off to a light
-// thousands of times brighter than the sun.
+// thousands of times brighter than the sun, and out of Glow, where it would
+// bloom into a white disc.
 static const float MeterLimit = 10000.0 / 80.0;
 
 float3 ReadScRgb(float2 uv)
@@ -375,7 +382,8 @@ float GainStops(float4 stats)
 
 // scRGB to a gamma encoded SDR image, for the effects to treat as the game's own.
 // stats is TexStats: smoothed log peak, log average and log bright level.
-float3 ToneMap(float3 scrgb, float4 stats)
+// glow is light from Glow, in units of display white, added after the curve.
+float3 ToneMap(float3 scrgb, float4 stats, float3 glow)
 {
     float  gain = exp2(GainStops(stats));
     float3 nits = CompressGamut(scrgb) * (80.0 * gain);
@@ -439,10 +447,30 @@ float3 ToneMap(float3 scrgb, float4 stats)
 
     c = Toe(c);
 
+    // Added after the curve rather than before it: added before, the roll-off
+    // compresses the glow into the flame and costs more of its detail.
+    if (Glow > 0.0)
+        c += glow;
+
     // Saturation about luminance in linear light. A channel pushed below zero
     // goes back to the gamut edge here; one pushed past 1.0 is dealt with next.
+    // Highlight Saturation scales how much of it reaches the highlights, over
+    // the stop below where the roll-off starts on the pixel's brightest
+    // channel. A gain picked to match an SDR grade's midtones otherwise lands
+    // on sunlit color too, which the HDR frame already holds at full strength.
+    // At 1 the plain path runs, so the result is the same to the bit.
+    float sat = Saturation;
+    if (SaturationHighlights < 1.0)
+    {
+        float src_e = PqEncode(peak);
+        float ks    = max((1.0 + HighlightCompression) * (PqEncode(white) / src_e) - HighlightCompression, 0.0);
+        float knee  = max(PqDecode(ks * src_e), 1e-6);
+        float m     = max(max(nits.r, nits.g), nits.b);
+        float w     = smoothstep(-1.0, 0.0, log2(max(m, 1e-6) / knee));
+        sat = 1.0 + (Saturation - 1.0) * lerp(1.0, SaturationHighlights, w);
+    }
     float Y = GetLuminance(c);
-    c = CompressGamut(Y + (c - Y) * Saturation);
+    c = CompressGamut(Y + (c - Y) * sat);
 
     // Anything past white is pulled toward luminance until it fits. A pixel
     // whose luminance is itself past white has no color left to give.
@@ -986,13 +1014,89 @@ float4 PS_SaveStats(VS_OUTPUT input) : SV_Target
     return tex2Dfetch(sTexStats, 0);
 }
 
+// Light the tone curve cannot show comes back as glow, which is how an SDR
+// picture says a flame is brighter than white. Only light past Glow Threshold
+// times display white counts, measured after exposure. At 8 a fire at night
+// glows and the sun in a daylight scene does not: exposure lifts the one and
+// pulls down the other. Lower thresholds put a white bloom over the sun.
+// Units are display white, so the result adds straight onto the tone mapped
+// frame. The HUD is left out, so it never glows.
+float4 PS_Glow(VS_OUTPUT input) : SV_Target
+{
+    // A reticle's anti-aliased edge and thin strokes sit just under the limit,
+    // so anything within two pixels of a value over it is left out as well.
+    float3 src = HdrFrame(input.uv).rgb;
+    float  hot = max(max(src.r, src.g), src.b);
+    [unroll]
+    for (int i = 0; i < 8; i++)
+    {
+        float2 o = float2(cos(i * 0.7853982), sin(i * 0.7853982)) * 2.0 * PixelSize;
+        float3 n = HdrFrame(input.uv + o).rgb;
+        hot = max(hot, max(max(n.r, n.g), n.b));
+    }
+    if (hot > MeterLimit)
+        return float4(0.0, 0.0, 0.0, 1.0);
+
+    float4 stats = tex2Dfetch(sTexStats, 0);
+    float  gain  = exp2(GainStops(stats));
+    float3 nits  = CompressGamut(src) * (80.0 * gain);
+    float  m     = max(max(nits.r, nits.g), nits.b);
+    float3 over  = nits * (max(1.0 - GlowThreshold * DisplayWhite / max(m, 1e-6), 0.0) / DisplayWhite);
+    if (HudActive)
+        over *= 1.0 - HudAlpha(input.uv);
+    return float4(over, 1.0);
+}
+
+// One mip level read through a cubic B-spline in four bilinear taps. A plain
+// bilinear read of a coarse level shows its texels as squares once the glow is
+// wide and strong.
+float3 GlowLevel(float2 uv, float level)
+{
+    float2 size = max(floor(ScreenSize / exp2(level)), 1.0);
+    float2 t  = uv * size - 0.5;
+    float2 i  = floor(t);
+    float2 f  = t - i;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+    float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    float2 w3 = f3 / 6.0;
+    float2 g0 = w0 + w1;
+    float2 g1 = w2 + w3;
+    float2 p0 = (i - 0.5 + w1 / g0) / size;
+    float2 p1 = (i + 1.5 + w3 / g1) / size;
+    return g0.y * (g0.x * tex2Dlod(sTexGlow, float4(p0.x, p0.y, 0.0, level)).rgb
+                 + g1.x * tex2Dlod(sTexGlow, float4(p1.x, p0.y, 0.0, level)).rgb)
+         + g1.y * (g0.x * tex2Dlod(sTexGlow, float4(p0.x, p1.y, 0.0, level)).rgb
+                 + g1.x * tex2Dlod(sTexGlow, float4(p1.x, p1.y, 0.0, level)).rgb);
+}
+
+// Five mip levels averaged, from Glow Radius up, so the glow falls off
+// smoothly instead of ending at one blur size. A fractional start blends
+// neighboring levels, and since the five overlap that is six levels read once.
+// The glow keeps the color of its light, so a fire lights what it touches
+// orange instead of laying a gray haze over it.
+float3 GlowAt(float2 uv)
+{
+    float base = max(log2(float(BUFFER_HEIGHT) / REFERENCE_HEIGHT) + GlowRadius, 0.0);
+    float l0   = floor(base);
+    float f    = base - l0;
+    float3 sum = (1.0 - f) * GlowLevel(uv, l0) + f * GlowLevel(uv, l0 + 5.0);
+    [unroll]
+    for (int i = 1; i < 5; i++)
+        sum += GlowLevel(uv, l0 + float(i));
+    return Glow * sum / 5.0;
+}
+
 // The second target is the back buffer, for the effects to work on. It gets the
 // value rounded to half precision, as TexProxy stores it, so the effects see
 // exactly what the output stage later compares against.
 float4 PS_ToneMap(VS_OUTPUT input, out float4 back : SV_Target1) : SV_Target0
 {
     float4 stats = tex2Dfetch(sTexStats, 0);
-    float4 c     = float4(ToneMap(HdrFrame(input.uv).rgb, stats), 1.0);
+    float3 glow  = Glow > 0.0 ? GlowAt(input.uv) : 0.0;
+    float4 c     = float4(ToneMap(HdrFrame(input.uv).rgb, stats, glow), 1.0);
 
     // With Protect HUD on, the HUD is tone mapped like the scene but at the
     // manual exposure alone, from the frame before HDR debanding. Metering that
@@ -1008,7 +1112,7 @@ float4 PS_ToneMap(VS_OUTPUT input, out float4 back : SV_Target1) : SV_Target0
             float  key   = log(AutoExposureKey);
             float4 still = float4(stats.x, key, key, stats.w);
             float3 own   = tex2Dlod(sTexSource, float4(input.uv, 0.0, 0.0)).rgb * exp2(HudBrightness);
-            c.rgb = lerp(c.rgb, ToneMap(own, still), hud);
+            c.rgb = lerp(c.rgb, ToneMap(own, still, 0.0), hud);
         }
     }
     back = f16tof32(f32tof16(c));

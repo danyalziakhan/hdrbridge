@@ -134,6 +134,23 @@ starts: lower keeps highlights bright until they reach white, higher keeps
 more detail in them. Auto Exposure Range sets how far exposure may adapt
 either way.
 
+Highlight Saturation, under Advanced, decides how much of Saturation reaches
+the highlights. The default of 1.10 is there to match the extra color a game's
+SDR grade puts in shadows and midtones; the HDR frame already holds sunlit
+color at full strength, so at 0 bright surfaces keep exactly that and only the
+darker tones get the gain.
+
+Glow gives fire and lamps back the glow an SDR picture uses to say they are
+brighter than white. A flame in HDR can be eight times brighter than the
+display's white, and the tone curve has to fold that into the same white as a
+lit wall. Glow takes the light past Glow Threshold, eight times display white
+by default, and spreads it softly over and around its source in the light's
+own color, so a fire lights the stone beside it orange. Exposure is
+counted, so a fire at night glows and the sun in a daylight scene does not.
+The default of 0.1 is subtle on purpose: any glow lifts the texture it lands
+on, and at 0.1 a flame keeps its detail. Higher glows more and softens the
+wall beside a torch. 0 turns it off.
+
 Debanding is off by default, since it costs some faint texture and a clean
 frame does not need it. Turn it on for a game whose skies or glows arrive
 banded. The dither that hides the 8-bit steps changes every frame; Static
